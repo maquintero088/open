@@ -1,0 +1,9 @@
+{
+  "name": "open-utils",
+  "private": true,
+  "scripts": {
+    "start-jobs": "node Jobs.js",
+    "start-jobs-1": "node Jobs.js 1"
+  },
+  "type": "module"
+}
