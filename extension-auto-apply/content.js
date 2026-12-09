@@ -37,14 +37,7 @@
 
   function getSaveButton() {
     const buttons = getPageButtons().filter((button) => !button.disabled);
-    const explicitSaveButton = buttons.find(
-      (button) =>
-        button.matches(
-          'button[aria-label*="save" i], button[title*="save" i], button[data-control-name*="save" i]',
-        ) && !isAlreadySaved(button),
-    );
-
-    return explicitSaveButton ?? buttons.find(isSaveButton) ?? null;
+    return buttons.find(isSaveButton) ?? null;
   }
 
   function getExternalApplyLink() {
@@ -70,6 +63,18 @@
     });
   }
 
+  function getApplicationAction() {
+    const easyApplyButton = getPageButtons().find(isEasyApplyButton);
+    if (easyApplyButton) {
+      return {type: "easy-apply", element: easyApplyButton};
+    }
+
+    const externalApplyLink = getExternalApplyLink();
+    return externalApplyLink
+      ? {type: "external", element: externalApplyLink}
+      : null;
+  }
+
   function isEasyApplyButton(button) {
     const label = labelOf(button);
     return (
@@ -80,6 +85,7 @@
 
   function isSaveButton(button) {
     if (button.tagName !== "BUTTON") {
+      log.warn("isSaveButton is not BUTTON", button);
       return false;
     }
 
@@ -99,32 +105,12 @@
     return /\b(save|guardar)(\s+(job|empleo))?\b/.test(label);
   }
 
-  function isAlreadySaved(button) {
-    if (button.tagName !== "BUTTON") {
-      return false;
-    }
-
-    const label = [
-      button.getAttribute("aria-label"),
-      button.getAttribute("title"),
-      button.getAttribute("data-control-name"),
-      button.innerText,
-      button.textContent,
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .toLocaleLowerCase();
-    return (
-      (button.getAttribute("aria-pressed") === "true" &&
-        /save|guardar/.test(label)) ||
-      /saved|remove saved|unsave|guardado|quitar de guardados/.test(label)
-    );
-  }
-
   function getDialog() {
-    const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(isVisible);
+    const dialogs = [
+      ...document.querySelectorAll(
+        '[role="dialog"], [data-sdui-screen*="EasyApply"], [data-testid*="dialog-content"]',
+      ),
+    ].filter(isVisible);
     return dialogs.at(-1) ?? null;
   }
 
@@ -223,74 +209,45 @@
   }
 
   async function saveJob() {
-    const saveControl = await waitFor(
-      () => {
-        const buttons = getPageButtons();
-        const alreadySaved = buttons.find(isAlreadySaved);
-        if (alreadySaved) {
-          return {type: "already-saved"};
-        }
-
-        const saveButton = getSaveButton();
-        return saveButton ? {type: "save", element: saveButton} : null;
-      },
+    const saveButton = await waitFor(
+      getSaveButton,
       "Timed out waiting for LinkedIn's Save button.",
       SAVE_BUTTON_WAIT_MS,
     );
-
-    if (saveControl.type === "already-saved") {
-      console.info("Job is already saved; continuing to the application link.");
-      return "already-saved";
-    }
-
-    const saveButton = saveControl.element;
     saveButton.scrollIntoView({block: "center", inline: "center"});
     saveButton.focus({preventScroll: true});
     saveButton.click();
-
-    const saved = await waitFor(
-      () => getPageButtons().some(isAlreadySaved),
-      "Save button was clicked, but LinkedIn did not confirm the job was saved.",
-      10000,
-    ).then(
-      () => true,
-      () => false,
-    );
-    if (saved) {
-      return "saved";
-    }
-
-    throw new Error(
-      "Save control did not change to a saved state after clicking; stopping before application.",
-    );
+    console.info("Clicked LinkedIn's Save button without checking its saved state.");
+    return "clicked";
   }
 
-  async function openEasyApply() {
-    const applicationAction = await waitFor(
-      () => {
-        const easyApplyButton = getPageButtons().find(isEasyApplyButton);
-        if (easyApplyButton) {
-          return {type: "easy-apply", element: easyApplyButton};
-        }
-
-        const externalApplyLink = getExternalApplyLink();
-        return externalApplyLink
-          ? {type: "external", element: externalApplyLink}
-          : null;
-      },
-      "No LinkedIn Easy Apply or external Apply link was found.",
-    );
-
+  async function openEasyApply(applicationAction) {
     if (applicationAction.type === "external") {
       await openExternalApplication(applicationAction.element);
       return false;
     }
 
     applicationAction.element.click();
-    await waitFor(
-      getDialog,
-      "Easy Apply dialog did not open.",
-    );
+    try {
+      await waitFor(getDialog, "Easy Apply dialog did not open.", 10000);
+    } catch (error) {
+      const externalApplyLink = getExternalApplyLink();
+      if (externalApplyLink) {
+        console.warn(
+          "Easy Apply did not open; opening the external application link instead.",
+          error,
+        );
+        await openExternalApplication(externalApplyLink);
+        return false;
+      }
+
+      saveState("manual-review", error.message);
+      console.warn(
+        "Easy Apply did not open and no external application link was found; stopping for manual review.",
+        error,
+      );
+      return false;
+    }
     return true;
   }
 
@@ -320,29 +277,58 @@
       return;
     }
 
-    const previousState = sessionStorage.getItem(STATE_KEY);
-    if (previousState) {
-      const state = JSON.parse(previousState);
-      if (
-        [
-          "submitting",
-          "submitted",
-          "submission-uncertain",
-          "manual-review",
-          "external-application-opened",
-        ].includes(state.status)
-      ) {
-        console.info(`LinkedIn auto-apply already ${state.status} for this job.`, state.detail);
+    running = true;
+    try {
+      const applicationAction = await waitFor(
+        getApplicationAction,
+        "No LinkedIn Easy Apply or external Apply link was found.",
+      );
+
+      if (applicationAction.type === "external") {
+        await openExternalApplication(applicationAction.element);
+        console.info(
+          "External application tab opened; attempting the Save button afterward.",
+        );
+        try {
+          await saveJob();
+          saveState("external-application-opened", applicationAction.element.href);
+        } catch (error) {
+          saveState(
+            "external-application-opened",
+            `Application URL opened; Save button was not completed: ${error.message}`,
+          );
+          console.warn(
+            "The external application is already open; continuing despite the Save button issue.",
+            error,
+          );
+        }
         return;
       }
-    }
 
-    running = true;
-    saveState("starting");
-    try {
       await saveJob();
-      saveState("saved");
-      const hasEasyApply = await openEasyApply();
+
+      const previousState = sessionStorage.getItem(STATE_KEY);
+      if (previousState) {
+        const state = JSON.parse(previousState);
+        if (
+          [
+            "submitting",
+            "submitted",
+            "submission-uncertain",
+            "manual-review",
+            "external-application-opened",
+          ].includes(state.status)
+        ) {
+          console.info(
+            `Save was clicked; application flow remains stopped because this job is already ${state.status}.`,
+            state.detail,
+          );
+          return;
+        }
+      }
+
+      saveState("saved", "Save button clicked; saved state was not checked.");
+      const hasEasyApply = await openEasyApply(applicationAction);
       if (!hasEasyApply) {
         return;
       }
