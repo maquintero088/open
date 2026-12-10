@@ -1,4 +1,41 @@
 (() => {
+
+  let alertStack;
+
+  function showPageAlert(level, message, detail) {
+    if (!alertStack?.isConnected) {
+      const host = document.createElement("div");
+      host.style.cssText = "all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; width: min(360px, calc(100vw - 32px));";
+      alertStack = document.createElement("section");
+      alertStack.setAttribute("aria-label", "LinkedIn Job Alerts messages");
+      alertStack.style.cssText = "display: grid; gap: 8px; max-height: 50vh; overflow: auto;";
+      host.attachShadow({mode: "closed"}).append(alertStack);
+      document.documentElement.append(host);
+    }
+
+    const colors = {info: "#174ea6", warn: "#854d0e", error: "#991b1b"};
+    const notice = document.createElement("div");
+    notice.style.cssText = `display: flex; align-items: flex-start; gap: 12px; padding: 12px; border-radius: 8px; background: ${colors[level]}; color: white; font: 14px/1.4 system-ui, sans-serif;`;
+
+    const text = document.createElement("div");
+    text.setAttribute("role", level === "info" ? "status" : "alert");
+    text.style.cssText = "flex: 1; min-width: 0; overflow-wrap: anywhere;";
+    notice.append(text);
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.setAttribute("aria-label", "Dismiss message");
+    close.textContent = "?";
+    close.style.cssText = "background: transparent; color: inherit; border: 0; cursor: pointer; font: 20px/1 system-ui, sans-serif;";
+    close.addEventListener("click", () => notice.remove());
+    notice.append(close);
+
+    alertStack.prepend(notice);
+    alertStack.scrollTop = 0;
+    const detailText = detail instanceof Error ? detail.message : detail;
+    text.textContent = detailText ? `${message} ${detailText}` : message;
+  }
+
   const GMAIL_QUERY = "from:jobalerts-noreply@linkedin.com";
   const SEARCH_PREFIX = `#search/${GMAIL_QUERY}`;
   const RUN_KEY = `linkedin-job-alert-sequence:${window.location.pathname}`;
@@ -93,7 +130,7 @@
     const row = rows[index];
     if (!row) {
       window.sessionStorage.removeItem(RUN_KEY);
-      console.info(`Finished opening ${index} LinkedIn alert emails.`);
+      showPageAlert("info", `Finished opening ${index} LinkedIn alert emails.`);
       return;
     }
 
@@ -106,7 +143,8 @@
       window.sessionStorage.removeItem(RUN_KEY);
       throw new Error(`Could not open LinkedIn alert email ${index + 1}.`);
     }
-    console.info(
+    showPageAlert(
+      "info",
       `Opened alert email ${index + 1}. Return to the results list to open the next one.`,
     );
   }
@@ -165,7 +203,7 @@
     if (result?.error) {
       throw new Error(result.error);
     }
-    console.info(`Opened ${result.opened} LinkedIn job links from this email.`);
+    showPageAlert("info", `Opened ${result.opened} LinkedIn job links from this email.`);
   }
 
   window.addEventListener("hashchange", (event) => {
@@ -173,12 +211,12 @@
       ? continueSequenceAfterReturn(event)
       : collectLinksFromEmail();
     task.catch((error) => {
-      console.error("Could not process the next Gmail view:", error);
+      showPageAlert("error", "Could not process the next Gmail view:", error);
     });
   });
 
   const task = isTargetSearch() ? startSequence() : collectLinksFromEmail();
   task.catch((error) => {
-    console.error("LinkedIn job alert processing failed:", error);
+    showPageAlert("error", "LinkedIn job alert processing failed:", error);
   });
 })();

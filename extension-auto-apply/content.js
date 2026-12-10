@@ -1,4 +1,41 @@
 (() => {
+
+  let alertStack;
+
+  function showPageAlert(level, message, detail) {
+    if (!alertStack?.isConnected) {
+      const host = document.createElement("div");
+      host.style.cssText = "all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; width: min(360px, calc(100vw - 32px));";
+      alertStack = document.createElement("section");
+      alertStack.setAttribute("aria-label", "LinkedIn Auto-Apply messages");
+      alertStack.style.cssText = "display: grid; gap: 8px; max-height: 50vh; overflow: auto;";
+      host.attachShadow({mode: "closed"}).append(alertStack);
+      document.documentElement.append(host);
+    }
+
+    const colors = {info: "#174ea6", warn: "#854d0e", error: "#991b1b"};
+    const notice = document.createElement("div");
+    notice.style.cssText = `display: flex; align-items: flex-start; gap: 12px; padding: 12px; border-radius: 8px; background: ${colors[level]}; color: white; font: 14px/1.4 system-ui, sans-serif;`;
+
+    const text = document.createElement("div");
+    text.setAttribute("role", level === "info" ? "status" : "alert");
+    text.style.cssText = "flex: 1; min-width: 0; overflow-wrap: anywhere;";
+    notice.append(text);
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.setAttribute("aria-label", "Dismiss message");
+    close.textContent = "?";
+    close.style.cssText = "background: transparent; color: inherit; border: 0; cursor: pointer; font: 20px/1 system-ui, sans-serif;";
+    close.addEventListener("click", () => notice.remove());
+    notice.append(close);
+
+    alertStack.prepend(notice);
+    alertStack.scrollTop = 0;
+    const detailText = detail instanceof Error ? detail.message : detail;
+    text.textContent = detailText ? `${message} ${detailText}` : message;
+  }
+
   const MAX_WAIT_MS = 30000;
   const SAVE_BUTTON_WAIT_MS = 60000;
   const MAX_FORM_STEPS = 20;
@@ -205,7 +242,7 @@
 
   function stopForManualReview(reason) {
     saveState("manual-review", reason);
-    console.warn(`LinkedIn auto-apply stopped: ${reason}`);
+    showPageAlert("warn", `LinkedIn auto-apply stopped: ${reason}`);
   }
 
   async function saveJob() {
@@ -217,7 +254,7 @@
     saveButton.scrollIntoView({block: "center", inline: "center"});
     saveButton.focus({preventScroll: true});
     saveButton.click();
-    console.info("Clicked LinkedIn's Save button without checking its saved state.");
+    showPageAlert("info", "Clicked LinkedIn's Save button without checking its saved state.");
     return "clicked";
   }
 
@@ -233,7 +270,8 @@
     } catch (error) {
       const externalApplyLink = getExternalApplyLink();
       if (externalApplyLink) {
-        console.warn(
+        showPageAlert(
+          "warn",
           "Easy Apply did not open; opening the external application link instead.",
           error,
         );
@@ -242,7 +280,8 @@
       }
 
       saveState("manual-review", error.message);
-      console.warn(
+      showPageAlert(
+        "warn",
         "Easy Apply did not open and no external application link was found; stopping for manual review.",
         error,
       );
@@ -269,7 +308,7 @@
     }
 
     saveState("external-application-opened", applyLink.href);
-    console.info("Opened the external application page in a new tab.");
+    showPageAlert("info", "Opened the external application page in a new tab.");
   }
 
   async function processApplication() {
@@ -286,7 +325,8 @@
 
       if (applicationAction.type === "external") {
         await openExternalApplication(applicationAction.element);
-        console.info(
+        showPageAlert(
+          "info",
           "External application tab opened; attempting the Save button afterward.",
         );
         try {
@@ -297,7 +337,8 @@
             "external-application-opened",
             `Application URL opened; Save button was not completed: ${error.message}`,
           );
-          console.warn(
+          showPageAlert(
+            "warn",
             "The external application is already open; continuing despite the Save button issue.",
             error,
           );
@@ -319,7 +360,8 @@
             "external-application-opened",
           ].includes(state.status)
         ) {
-          console.info(
+          showPageAlert(
+            "info",
             `Save was clicked; application flow remains stopped because this job is already ${state.status}.`,
             state.detail,
           );
@@ -339,7 +381,7 @@
         if (!dialog) {
           if (isSubmissionConfirmed()) {
             saveState("submitted");
-            console.info("LinkedIn Easy Apply application submitted.");
+            showPageAlert("info", "LinkedIn Easy Apply application submitted.");
             return;
           }
           throw new Error("Easy Apply dialog closed before submission was confirmed.");
@@ -381,13 +423,14 @@
 
           if (submitted) {
             saveState("submitted");
-            console.info("LinkedIn Easy Apply application submitted.");
+            showPageAlert("info", "LinkedIn Easy Apply application submitted.");
           } else {
             saveState(
               "submission-uncertain",
               "LinkedIn did not show a submission confirmation; check the application status before retrying.",
             );
-            console.error(
+            showPageAlert(
+              "error",
               "Submission status is uncertain. Check LinkedIn before retrying to avoid duplicate applications.",
             );
           }
@@ -428,7 +471,7 @@
       );
     } catch (error) {
       saveState("error", error.message);
-      console.error("LinkedIn auto-apply failed:", error);
+      showPageAlert("error", "LinkedIn auto-apply failed:", error);
     } finally {
       running = false;
     }
