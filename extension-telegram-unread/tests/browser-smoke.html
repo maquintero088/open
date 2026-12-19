@@ -1,0 +1,226 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Telegram unread scroller browser smoke</title>
+<p id="result" role="status">Running…</p>
+<div id="fixture"></div>
+<script>
+  (() => {
+    const calls = [];
+    let messageListener;
+    const fakeChrome = {
+      debugger: {
+        onDetach: {addListener: () => {}},
+        attach: (...args) => {
+          calls.push({method: "attach", args: args.slice(0, -1)});
+          args.at(-1)();
+        },
+        sendCommand: (...args) => {
+          calls.push({method: "sendCommand", args: args.slice(0, -1)});
+          args.at(-1)({});
+        },
+        detach: (...args) => {
+          calls.push({method: "detach", args: args.slice(0, -1)});
+          args.at(-1)();
+        },
+      },
+      runtime: {
+        lastError: null,
+        onMessage: {addListener: (listener) => { messageListener = listener; }},
+      },
+    };
+    Object.defineProperty(globalThis, "chrome", {configurable: true, value: fakeChrome});
+    globalThis.telegramUnreadBackgroundFixture = {
+      calls,
+      dispatch(message, sender) {
+        return new Promise((resolve) => {
+          let responded = false;
+          const sendResponse = (response) => {
+            responded = true;
+            resolve(response);
+          };
+          const keepChannelOpen = messageListener(message, sender, sendResponse);
+          if (!keepChannelOpen && !responded) {
+            resolve(null);
+          }
+        });
+      },
+    };
+  })();
+</script>
+<script src="../background.js"></script>
+<script src="../core.js"></script>
+<script src="../content.js"></script>
+<script>
+  (async () => {
+    const core = globalThis.TelegramUnreadCore;
+    const backgroundFixture = globalThis.telegramUnreadBackgroundFixture;
+    const fixture = document.querySelector("#fixture");
+    const rows = [];
+    const events = [];
+    const scrolled = [];
+    const readinessChecks = new Map();
+    const readyAt = new Map();
+    const scrolledAt = new Map();
+    const makeUnreadRow = (id) => {
+      const row = document.createElement("div");
+      row.className = "chatlist-chat";
+      row.setAttribute("href", `#${id}`);
+      const badge = document.createElement("span");
+      badge.className = "badge unread";
+      badge.textContent = "1";
+      row.append(badge);
+      return row;
+    };
+
+    const targetRow = document.createElement("div");
+    targetRow.style.cssText = "position:fixed;left:40px;top:80px;width:200px;height:60px;z-index:10";
+    const rowContent = document.createElement("span");
+    rowContent.style.cssText = "display:block;width:100%;height:100%";
+    targetRow.append(rowContent);
+    document.body.append(targetRow);
+    const point = core.getChatClickPoint(targetRow);
+    const hitInsideRow = Boolean(point && targetRow.contains(document.elementFromPoint(point.x, point.y)));
+    const overlay = document.createElement("div");
+    overlay.style.cssText = "position:fixed;left:40px;top:80px;width:200px;height:60px;z-index:20";
+    document.body.append(overlay);
+    const rejectsObscuredRow = core.getChatClickPoint(targetRow) === null;
+    overlay.remove();
+    targetRow.remove();
+
+    const actionRow = document.createElement("div");
+    actionRow.style.cssText = "position:fixed;left:280px;top:80px;width:200px;height:60px;z-index:10";
+    const actionButton = document.createElement("button");
+    actionButton.style.cssText = "position:absolute;inset:0";
+    actionRow.append(actionButton);
+    document.body.append(actionRow);
+    const rejectsNestedControl = core.getChatClickPoint(actionRow) === null;
+    actionRow.remove();
+
+    for (const id of ["first", "second"]) {
+      const row = makeUnreadRow(id);
+      fixture.append(row);
+      rows.push(row);
+    }
+
+    const result = await core.scanUnreadChats({
+      getRows: () => rows,
+      findChat: (key) => rows.find((row) => core.getChatKey(row) === key) ?? null,
+      openChat: async (row) => {
+        const key = core.getChatKey(row);
+        events.push(`click-start:${key}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        events.push(`click-done:${key}`);
+        return true;
+      },
+      waitForChatReady: async (row) => {
+        const key = core.getChatKey(row);
+        const checks = (readinessChecks.get(key) ?? 0) + 1;
+        readinessChecks.set(key, checks);
+        events.push(`${checks === 1 ? "ready" : "ready-after-delay"}:${key}`);
+        if (checks === 1) {
+          readyAt.set(key, performance.now());
+        }
+        return true;
+      },
+      scrollMessagesToBottom: (row) => {
+        const key = core.getChatKey(row);
+        events.push(`scroll:${key}`);
+        scrolled.push(key);
+        scrolledAt.set(key, performance.now());
+        return true;
+      },
+      scrollList: () => ({atEnd: true, moved: false}),
+      waitForListUpdate: async () => {},
+    }, {maxPages: 10, listWaitMs: 0});
+
+    const cancellationRows = [makeUnreadRow("cancel"), makeUnreadRow("must-not-open")];
+    const cancelController = new AbortController();
+    const cancelledOpened = [];
+    let cancelledScrolls = 0;
+    const cancellationScan = core.scanUnreadChats({
+      getRows: () => cancellationRows,
+      findChat: (key) => cancellationRows.find((row) => core.getChatKey(row) === key) ?? null,
+      openChat: (row) => cancelledOpened.push(core.getChatKey(row)),
+      waitForChatReady: async () => true,
+      scrollMessagesToBottom: () => {
+        cancelledScrolls += 1;
+        return true;
+      },
+      scrollList: () => ({atEnd: true, moved: false}),
+      waitForListUpdate: async () => {},
+    }, {signal: cancelController.signal, maxPages: 10, listWaitMs: 0, messageLoadDelayMs: 1000});
+    setTimeout(() => cancelController.abort(), 10);
+    let cancellationAborted = false;
+    try {
+      await cancellationScan;
+    } catch (error) {
+      cancellationAborted = error.name === "AbortError";
+    }
+
+    const changedSelectionRow = makeUnreadRow("selection-change");
+    let selectionChecks = 0;
+    let changedSelectionScrolls = 0;
+    const changedSelectionResult = await core.scanUnreadChats({
+      getRows: () => [changedSelectionRow],
+      openChat: () => {},
+      waitForChatReady: async () => ++selectionChecks === 1,
+      scrollMessagesToBottom: () => {
+        changedSelectionScrolls += 1;
+        return true;
+      },
+      scrollList: () => ({atEnd: true, moved: false}),
+      waitForListUpdate: async () => {},
+    }, {maxPages: 10, listWaitMs: 0, messageLoadDelayMs: 10});
+
+    const sender = {
+      tab: {id: 42, url: "https://web.telegram.org/k/"},
+      url: "https://web.telegram.org/k/",
+      frameId: 0,
+    };
+    const attachResponse = await backgroundFixture.dispatch({type: "telegram-unread:attach"}, sender);
+    const clickResponse = await backgroundFixture.dispatch({
+      type: "telegram-unread:click",
+      x: 123,
+      y: 234,
+    }, sender);
+    const detachResponse = await backgroundFixture.dispatch({type: "telegram-unread:detach"}, sender);
+    const callsBeforeBlockedAttach = backgroundFixture.calls.length;
+    const blockedResponse = await backgroundFixture.dispatch(
+      {type: "telegram-unread:attach"},
+      {tab: {id: 42, url: "https://example.com/"}, url: "https://example.com/", frameId: 0},
+    );
+    const mouseCommands = backgroundFixture.calls.filter((call) => call.method === "sendCommand");
+    const backgroundChecks = [
+      attachResponse?.ok && clickResponse?.ok && detachResponse?.ok,
+      mouseCommands.map((call) => call.args[2].type).join(",") === "mouseMoved,mousePressed,mouseReleased",
+      mouseCommands.every((call) => call.args[0].tabId === 42 && call.args[2].x === 123 && call.args[2].y === 234),
+      blockedResponse?.ok === false && backgroundFixture.calls.length === callsBeforeBlockedAttach,
+    ];
+
+    const expectedKeys = ["href:#first", "href:#second"];
+    const checks = [
+      events.join("|") === expectedKeys.flatMap((key) => [
+        `click-start:${key}`,
+        `click-done:${key}`,
+        `ready:${key}`,
+        `ready-after-delay:${key}`,
+        `scroll:${key}`,
+      ]).join("|"),
+      expectedKeys.every((key) => scrolledAt.get(key) - readyAt.get(key) >= 900),
+      scrolled.join(",") === expectedKeys.join(","),
+      result.visited === 2 && result.failed === 0,
+      cancellationAborted && cancelledOpened.join(",") === "href:#cancel" && cancelledScrolls === 0,
+      changedSelectionResult.failed === 1 && changedSelectionScrolls === 0,
+      Boolean(document.getElementById("telegram-unread-chat-scroller")),
+      hitInsideRow,
+      rejectsObscuredRow,
+      rejectsNestedControl,
+      ...backgroundChecks,
+    ];
+    document.querySelector("#result").textContent = checks.every(Boolean)
+      ? "PASS"
+      : `FAIL ${JSON.stringify({checks, events, scrolled, result, cancellationAborted, cancelledOpened, cancelledScrolls, changedSelectionResult, changedSelectionScrolls, point, backgroundChecks})}`;
+  })().catch((error) => {
+    document.querySelector("#result").textContent = `FAIL ${error.stack ?? error}`;
+  });
+</script>
