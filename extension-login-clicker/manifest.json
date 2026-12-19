@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Login Button Clicker",
+  "version": "1.1.0",
+  "description": "Automatically clicks a visible login button or link on the current page.",
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
